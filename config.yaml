@@ -1,0 +1,94 @@
+paths:
+  # Input: Raw bedMethyl files
+  raw_data_dir: "data/MODKIT_PILEUP_PROB0.75/OUTPUT"
+  # Input: Sample Sheet
+  sample_sheet: "ref/ONT_000_COGA_DNA150_Dec2023_Extended_Sample_Information_N144_04_23_25.xlsx"
+  # Sample_info.rds
+  sample_info: "ref/sample_info.rds"
+  # Outputs
+  data_dir: "data"
+  res_dir: "res"
+  # Log directory (used by slurm scripts)
+  log_dir: "logs"
+
+params:
+  coverages: [10, 20]
+  mods: 
+    - "5mC"
+    - "5hmC"
+    - "5mC_5hmC"
+    - "mflux"
+    - "hflux"
+  # Chromosomes to include in analysis
+  chromosomes:
+    - "chr1"
+    - "chr2"
+    - "chr3"
+    - "chr4"
+    - "chr5"
+    - "chr6"
+    - "chr7"
+    - "chr8"
+    - "chr9"
+    - "chr10"
+    - "chr11"
+    - "chr12"
+    - "chr13"
+    - "chr14"
+    - "chr15"
+    - "chr16"
+    - "chr17"
+    - "chr18"
+    - "chr19"
+    - "chr20"
+    - "chr21"
+    - "chr22"
+
+cols:
+  bedmethyl_names:
+    - "chrom"
+    - "start"
+    - "end"
+    - "mod_code_motif"
+    - "score"
+    - "strand"
+    - "thickStart"
+    - "thickEnd"
+    - "itemRgb"
+    - "Nvalid_cov"
+    - "percent_modified"
+    - "Nmod"
+    - "Ncanonical"
+    - "Nother_mod"
+    - "Ndelete"
+    - "Nfail"
+    - "Ndiff"
+    - "Nnocall"
+  
+  select_indices: [1, 2, 4, 12, 13, 14]
+  
+  select_names:
+    - "chrom"
+    - "start"
+    - "mod_code_motif"
+    - "Nmod"
+    - "Ncanonical"
+    - "Nother_mod"
+
+  picked_names:
+    - "chrom"
+    - "start"
+    - "Ncanonical"
+    - "Nmod"
+    - "Nother_mod"
+    - "mod_code_motif"
+    
+elastic_net:
+  lambdas:
+    - "min"
+    
+  n_folds: 10
+  
+  alpha: 0.5
+  
+  

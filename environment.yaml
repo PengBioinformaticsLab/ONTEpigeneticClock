@@ -1,0 +1,33 @@
+name: clock_env
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+dependencies:
+  - snakemake>=8.0.0
+  - snakemake-executor-plugin-slurm
+  - python>=3.11
+  - pandas
+  - pyyaml
+  - graphviz
+
+  - r-base=4.4.1
+  - r-tidyverse       
+  - r-data.table       
+  - r-glmnet           
+  - r-readxl           
+  - bioconductor-rhdf5 
+  - r-yaml             
+  - r-here             
+  - r-ggpubr           
+  - r-broom
+  - r-viridislite
+  - r-officer
+  - r-metrics
+  
+#Create the environment in a specific location
+#module load conda
+#mamba env create -p /N/project/ICMH/Projects/project_clock/envs/clock_env -f environment.yaml
+#mamba activate envs/clock_env
+#mamba env export > environment_frozen.yml
+

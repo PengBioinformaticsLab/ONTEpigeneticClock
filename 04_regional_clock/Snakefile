@@ -1,0 +1,137 @@
+import pandas as pd
+import os
+
+# Define our sets
+OUTPUT_TYPES = ["10X_unweighted", "1X_pooled"]
+REGIONS = ["10kb", "100kb"] 
+MODS = ["5mC", "5hmC", "combined", "mflux", "hflux"] 
+GRP_MODS = ["grpnet"]
+
+LOOCV_REGIONS = ["10kb", "100kb"]
+
+
+if not os.path.exists("manifest_q.csv"):
+    os.system("Rscript 01_make_input/generate_manifest.R")
+    
+MANIFEST = pd.read_csv("manifest_q.csv")
+SAMPLES = MANIFEST['Sample'].unique()
+
+wildcard_constraints:
+    mod="|".join(MODS + GRP_MODS),
+    outtype="|".join(OUTPUT_TYPES), # Fixed from out_type to match your rule wildcards
+    region="|".join(LOOCV_REGIONS)
+
+
+# Target Rule
+rule all:
+    input:
+        expand(
+            "res/plots/{mod}_{outtype}_tiles_{region}_scatter.png",
+            mod=MODS + GRP_MODS,
+            outtype=OUTPUT_TYPES,
+            region=LOOCV_REGIONS
+        )
+
+rule process_bedmethyl:
+    input:
+        bed="../data/MODKIT_PILEUP_PROB0.75/OUTPUT/{sample}_analysis.wf_mods.bedmethyl.gz",
+        region="ref/tiles_{region}.bed"
+    output:
+        expand(
+            "data/region_scatter/{mod}/{{sample}}_{mod}_{outtype}_tiles_{{region}}.rds",
+            mod=MODS,
+            outtype=OUTPUT_TYPES
+        )
+    resources:
+        mem_mb=21000,
+        runtime=60
+    script:
+        "01_make_input/proc_bm.R" 
+
+
+rule gather_matrix:
+    input:
+        # Use expand on 'sample' to grab all individual files for specific wildcards
+        rds_files=expand(
+            "data/region_scatter/{{mod}}/{sample}_{{mod}}_{{outtype}}_tiles_{{region}}.rds",
+            sample=SAMPLES
+        )
+    output:
+        matrix="data/matrices/{mod}_{outtype}_tiles_{region}_matrix.rds"
+    params:
+        # Pass the ordered list of samples so the R script can name the matrix columns
+        samples=SAMPLES 
+    resources:
+        mem_mb=16000, 
+        runtime=30
+    script:
+        "01_make_input/gather_matrix.R"
+        
+        
+# LOOCV elastic net (Scatter)
+# Runs one job per sample per parameter set
+rule loocv_sample:
+    wildcard_constraints:
+        mod="|".join(MODS) # Prevent this rule from catching grpnet tasks
+    conda: "../environment.yaml"
+    input:
+        beta = "data/matrices/{mod}_{outtype}_tiles_{region}_matrix.rds"
+    output:
+       rds = "data/loocv_temp/{mod}_{outtype}_tiles_{region}/{sample}.rds"
+    params:
+        alpha_val   = 0.5,      
+        gamma_val   = 1.0,       
+        lambda_sel  = "min"    
+    resources:
+        mem_mb = 8000
+    script:
+        "02_elastic_net/loocv.R"
+
+
+
+
+# Combined GrpNet LOOCV 
+rule grpnet_loocv_sample:
+    conda: "../environment.yaml"
+    input:
+        beta_5mC = "data/matrices/5mC_{outtype}_tiles_{region}_matrix.rds",
+        beta_5hmC = "data/matrices/5hmC_{outtype}_tiles_{region}_matrix.rds",
+        info = "../ref/sample_info.rds"
+    output:
+        # Hardcode 'grpnet' in place of {grp}
+        rds = "data/loocv_temp/grpnet_{outtype}_tiles_{region}/{sample}.rds"
+    log:
+        "logs/grpnet_{outtype}_tiles_{region}_{sample}.log"
+    params:
+        alpha   = 0.5,
+        n_folds = 10
+    resources:
+        mem_mb = 16000,
+        runtime = 300
+    script:
+        "02_elastic_net/snk_grpnet_region_loocv.R"
+        
+      
+
+
+# Single Gathering Rule for EVERYTHING
+rule gather_and_plot_loocv:
+    input:
+        files=expand(
+            "data/loocv_temp/{{mod}}_{{outtype}}_tiles_{{region}}/{sample}.rds",
+            sample=SAMPLES
+        ),
+        # Path to sample info (inferred from loocv.R)
+        sample_info="../ref/sample_info.rds" 
+    output:
+        plot="res/plots/{mod}_{outtype}_tiles_{region}_scatter.png",
+        stats="res/stats/{mod}_{outtype}_tiles_{region}_metrics.csv",
+        eaa_plots="res/plots/{mod}_{outtype}_tiles_{region}_eaa.png"
+    params:
+        # Pass wildcards to the R script for the plot title
+        title_suffix="{mod} | {outtype} | {region}"
+    resources:
+        mem_mb=4000,
+        runtime=150
+    script:
+        "02_elastic_net/gather_loocv_results.R"

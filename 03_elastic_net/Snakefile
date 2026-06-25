@@ -1,0 +1,158 @@
+# --- Configuration ---
+# 02_select_loci/Snakefile
+
+# from project root:
+#snakemake -s 03_elastic_net/Snakefile --workflow-profile=/geode2/home/u090/stevbroo/Quartz/.config/snakemake/slurm 
+
+import glob
+import os
+
+configfile: "config.yaml"
+
+RAW_DIR = config["paths"]["raw_data_dir"]
+
+# Helper to get ID (Must match the logic in your root Snakefile)
+def get_id(path):
+    # Split off extensions like .bed.gz or .bedmethyl.gz
+    # Note: If your filenames are "sample.bed.gz", split('.')[0] gets "sample"
+    filename = os.path.basename(path).split('.')[0]
+    return filename.replace('_analysis', '')
+
+# Perform discovery directly inside this module
+# This guarantees SAMPLE_MAP is available and matches SAMPLES
+RAW_FILES = glob.glob(os.path.join(RAW_DIR, "**/*.gz"), recursive=True)
+SAMPLE_MAP = {get_id(f): f for f in RAW_FILES}
+SAMPLES = list(SAMPLE_MAP.keys())
+
+COVERAGES = [str(c) + "X" for c in config["params"]["coverages"]]
+MODS = config["params"]["mods"]
+LAMBDA_SEL = config["elastic_net"]["lambdas"]
+MODALITY_MAP = {
+    "standard"
+}
+    
+wildcard_constraints:
+    cov = r"\d+X",
+    lambda_sel = "min"
+
+# --- Main Rule ---
+
+rule clock_analysis_all:
+    input:
+        expand(
+            "res/plots/clock_{cov}_{mod}_{lambda_sel}.png",
+            cov=COVERAGES,
+            mod=MODS,
+            lambda_sel=LAMBDA_SEL
+        ),
+        expand(
+            "res/plots/clock_grpnet_{modality}_{cov}.png",
+            modality=MODALITY_MAP.keys(),
+            cov=COVERAGES
+        ),
+        expand(
+            "res/stats/logit_stats_{cov}_{mod}_{lambda_sel}.csv",
+            cov=COVERAGES,
+            mod=MODS,
+            lambda_sel=LAMBDA_SEL
+        )
+
+# --- 2. LOOCV (Scatter) ---
+# Runs one job per sample per parameter set
+rule loocv_sample:
+    conda: "../environment.yaml"
+    input:
+        beta = "data/beta_matrix_{cov}_{mod}.rds",
+        info = config["paths"]["sample_info"],
+    output:
+        rds = "data/loocv_temp/{cov}_{mod}_{lambda_sel}/{sample}.rds"
+    params:
+        alpha = config["elastic_net"]["alpha"],
+        n_folds = config["elastic_net"]["n_folds"]
+    resources:
+        mem_mb = 8000
+    script:
+        "snk_elastic_net_loocv.R"
+
+
+# --- Logistic Regression LOOCV ---
+rule loocv_logit_sample:
+    conda: "../environment.yaml"
+    input:
+        beta = "data/beta_matrix_{cov}_{mod}.rds",
+        info = config["paths"]["sample_info"],
+    output:
+        rds = "data/loocv_logit_temp/{cov}_{mod}_{lambda_sel}/{sample}.rds"
+    params:
+        alpha = config["elastic_net"]["alpha"],
+        n_folds = config["elastic_net"]["n_folds"]
+    resources:
+        mem_mb = 8000
+    script:
+        "snk_logit_loocv.R"
+        
+        
+        
+# --- Groupnet LOOCV ---
+rule loocv_grpnet_sample:
+    conda: "../environment.yaml"
+    input:
+        beta_5mC = "data/beta_matrix_{cov}_5mC.rds",
+        # Uses MODALITY_MAP to pick 5hmC vs hflux based on {modality} wildcard
+        beta_5hmC = lambda wc: f"data/beta_matrix_{wc.cov}_{MODALITY_MAP[wc.modality]}.rds",
+        info = config["paths"]["sample_info"]
+    output:
+        rds = "data/loocv_grpnet_{modality}_temp/{cov}/{sample}.rds"
+    params:
+        alpha = config["elastic_net"]["alpha"],
+        n_folds = config["elastic_net"]["n_folds"]
+    resources:
+        mem_mb = 16000,
+        runtime = 300
+    script:
+        "snk_grpnet_loocv.R"
+        
+        
+
+rule plot_clock:
+    input:
+        files = expand("data/loocv_temp/{{cov}}_{{mod}}_{{lambda_sel}}/{sample}.rds", sample=SAMPLES),
+        sample_info=config["paths"]["sample_info"]
+    output:
+        plot="res/plots/clock_{cov}_{mod}_{lambda_sel}.png",
+        stats="res/stats/clock_{cov}_{mod}_{lambda_sel}.csv",
+        eaa_plots="res/plots/clock_EAA_{cov}_{mod}_{lambda_sel}.png"
+    params:
+        title_suffix=lambda wc: f"{wc.mod} | Lambda:{wc.lambda_sel}",
+        mode="clock"
+    script:
+        "plot_results.R"
+        
+        
+rule plot_grpnet:
+    input:
+        files = expand("data/loocv_grpnet_{{modality}}_temp/{{cov}}/{sample}.rds", sample=SAMPLES),
+        sample_info=config["paths"]["sample_info"]
+    output:
+        plot="res/plots/clock_grpnet_{modality}_{cov}.png",
+        stats="res/stats/clock_grpnet_{modality}_{cov}.csv",
+        eaa_plots="res/plots/clock_EAA_grpnet_{modality}_{cov}.png"
+    params:
+        title_suffix=lambda wc: f"Grpnet {wc.modality} | {wc.cov}",
+        mode="grpnet"
+    script:
+        "plot_results.R"
+
+
+rule plot_logit_clock:
+    input:
+        files = expand("data/loocv_logit_temp/{{cov}}_{{mod}}_{{lambda_sel}}/{sample}.rds", sample=SAMPLES)
+    output:
+        roc_plot="res/plots/logit_ROC_{cov}_{mod}_{lambda_sel}.png",
+        dist_plot="res/plots/logit_Dist_{cov}_{mod}_{lambda_sel}.png",
+        stats="res/stats/logit_stats_{cov}_{mod}_{lambda_sel}.csv"
+    params:
+        title_suffix=lambda wc: f"{wc.mod} | Lambda:{wc.lambda_sel}",
+        mode="logit"
+    script:
+        "plot_results.R"

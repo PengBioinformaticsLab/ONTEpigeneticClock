@@ -1,0 +1,106 @@
+import glob
+import os
+
+RAW_DIR = config["paths"]["raw_data_dir"]
+
+def get_id(path):
+    filename = os.path.basename(path).split('.')[0]
+    return filename.replace('_analysis', '')
+
+RAW_FILES = glob.glob(os.path.join(RAW_DIR, "**/*.gz"), recursive=True)
+SAMPLE_MAP = {get_id(f): f for f in RAW_FILES}
+SAMPLES = list(SAMPLE_MAP.keys())
+
+# These define the possible values the wildcards can take
+COVERAGES = [str(c) + "X" for c in config["params"]["coverages"]]
+MODS = config["params"]["mods"]
+
+# Rule all to trigger everything
+rule all:
+    input:
+        expand(os.path.join(config["paths"]["data_dir"], "beta_matrix_{cov}_{mod}.rds"), 
+               cov=COVERAGES, mod=MODS)
+
+# Helper: Get Site File based on wildcard cov
+def get_site_file(wildcards):
+    return os.path.join(config["paths"]["data_dir"], f"common_sites_{wildcards.cov}.rds")
+
+# --- Locus Discovery (Phase 1) ---
+
+rule extract_sites:
+    input:
+        file = lambda wildcards: SAMPLE_MAP[wildcards.sample]
+    output:
+        # Replaced COV with {cov}
+        rds = os.path.join(config["paths"]["data_dir"], "temp_intersection_{cov}/site_keys_{sample}.rds")
+    resources:
+        mem_mb=4000,        
+        runtime=60,
+        jobs=144
+    params:
+        # Dynamically pull the coverage value from the wildcard
+        coverage = lambda wildcards: wildcards.cov.replace("X", ""),
+        chromosomes = config["params"]["chromosomes"],
+    log:
+        os.path.join(config["paths"]["log_dir"], "extract_sites_{cov}_{sample}.log")
+    script:
+        "intersection_task.R"
+
+rule intersect_sites:
+    input:
+        # Use a lambda to capture the {cov} requested by the output
+        files = lambda wildcards: expand(
+            os.path.join(config["paths"]["data_dir"], "temp_intersection_{cov}/site_keys_{sample}.rds"), 
+            sample=SAMPLES,
+            cov=wildcards.cov
+        )
+    output:
+        sites = os.path.join(config["paths"]["data_dir"], "common_sites_{cov}.rds"),
+        plot  = os.path.join(config["paths"]["res_dir"], "CpG_detection_threshold_{cov}.png")
+    params:
+        coverage = lambda wildcards: wildcards.cov.replace("X", "")
+    resources:
+        mem_mb = 100000,
+        runtime = 60      
+    log:
+        os.path.join(config["paths"]["log_dir"], "intersect_sites_{cov}.log")
+    script:
+        "intersection_merge.R"
+ 
+# --- Matrix Generation (Phase 2) ---
+
+rule extract_vector:
+    input:
+        bed = lambda wildcards: SAMPLE_MAP[wildcards.sample],
+        sites = get_site_file # This helper already handles wildcards.cov
+    output:
+        # Added {cov} to the path to prevent files from different coverages overwriting each other
+        os.path.join(config["paths"]["data_dir"], "temp_parts/{cov}/part_{sample}--{mod}.rds")
+    resources:
+        mem_mb = 40000,   
+        runtime = 240   
+    params:
+        coverage = lambda wildcards: wildcards.cov.replace("X", "")
+    log:
+        os.path.join(config["paths"]["log_dir"], "extract_vector_{sample}_{mod}_{cov}.log")
+    script:
+        "process_matrix_single.R"
+
+rule merge_mat:
+    input:
+        parts = lambda wc: expand(
+            os.path.join(config["paths"]["data_dir"], "temp_parts/{cov}/part_{sample}--{mod}.rds"), 
+            sample=SAMPLES,
+            cov=wc.cov,
+            mod=wc.mod
+        ),
+        sites = get_site_file
+    resources:
+        mem_mb = 20000,   
+        runtime = 180   
+    output:
+        beta = os.path.join(config["paths"]["data_dir"], "beta_matrix_{cov}_{mod}.rds"),
+        cov  = os.path.join(config["paths"]["data_dir"], "cov_matrix_{cov}_{mod}.rds")
+    benchmark: "benchmarks/merge_h5/obj_{mod}_{cov}.tsv"  
+    script:
+        "merge_mat.R"
